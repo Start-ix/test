@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Luna Vexx — poster effect</title>
+<style>
+  :root {
+    /* Одна и та же фотография для обоих слоёв — просто замените URL на свою */
+    --photo: url("assets/photo.jpg");
+    /* ЕДИНАЯ позиция/масштаб фото — оба слоя обязаны использовать одни и те же
+       значения, иначе человек в окне и на фоне окажутся разного размера */
+    --photo-pos: 58% 14%;
+    --accent: #f2d13d; /* жёлтые акценты в тексте */
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  /* ВАЖНО: overflow-x: hidden на html/body (и вообще на любом предке .poster)
+     ломает position: sticky — прилипание просто перестаёт работать, и постер
+     скроллится вместе со страницей как обычный блок. Сам .poster уже обрезает
+     своё содержимое через overflow:hidden, поэтому доп. защита от горизонтального
+     оверфлоу здесь не нужна. */
+
+  body {
+    background: #141414;
+    font-family: "Segoe UI", "Space Grotesk", sans-serif;
+    color: #cfccc6;
+  }
+
+  /* ===== Подсказка сверху ===== */
+  .hint {
+    min-height: 40vh;
+    display: grid;
+    place-items: center;
+    text-align: center;
+    padding: 24px;
+  }
+  .hint__title { font-size: clamp(20px, 4vw, 32px); color: #f4f2ee; margin-bottom: 10px; }
+  .hint__arrow { margin-top: 18px; font-size: 22px; animation: bob 1.6s ease-in-out infinite; opacity: .7; }
+  @keyframes bob { 0%,100% { transform: translateY(0); } 50% { transform: translateY(10px); } }
+
+  /* ===== Сцена скролла: постер "прилипает" и меняется, пока идёт прокрутка ===== */
+  .scene {
+    position: relative;
+    min-height: 300vh;             /* высота задаёт длину скролл-анимации */
+    display: flex;
+    justify-content: center;
+    padding: 0 24px;
+  }
+
+  .poster {
+    position: sticky;
+    top: 8vh;
+    align-self: flex-start;
+    width: min(92vw, 78vh, 560px);
+    aspect-ratio: 560 / 690;
+    border-radius: 20px;
+    overflow: hidden;
+    background: #222;
+    box-shadow: 0 30px 80px rgba(0,0,0,.6);
+    container-type: inline-size;   /* шрифты ниже заданы в cqw и масштабируются вместе с постером */
+
+    /* ---- анимация появления при загрузке ---- */
+    opacity: 0;
+    transform: translateY(28px) scale(.97);
+    transition: opacity .9s cubic-bezier(.2,.7,.2,1), transform .9s cubic-bezier(.2,.7,.2,1);
+  }
+  .poster.is-in {
+    opacity: 1;
+    transform: none;
+  }
+
+  /* ===== Слой 1: размытый ч/б фон =====
+     Полноразмерный (inset:0), background-size/position ИДЕНТИЧНЫ .poster__sharp —
+     это одна и та же картинка в одном масштабе, просто с фильтром. */
+  .poster__bg {
+    position: absolute;
+    inset: 0;
+    background: var(--photo) var(--photo-pos) / cover no-repeat;
+    filter: grayscale(1) blur(5px) brightness(.6) contrast(1.15);
+    transform: scale(1.06);   /* лёгкий перезум, чтобы blur не давал прозрачную кромку по краю постера */
+  }
+
+  /* лёгкое затемнение по краям (виньетка) */
+  .poster__vignette {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(120% 100% at 50% 40%, transparent 45%, rgba(0,0,0,.55) 100%);
+  }
+
+  /* ===== Слой 2: резкое цветное «окно» =====
+     Тот же inset:0 + тот же background-position/size, что и у .poster__bg —
+     это буквально та же самая картинка в том же масштабе. Видимой делаем
+     только прямоугольную область через clip-path, поэтому человек внутри
+     рамки идеально продолжает того же человека на размытом фоне.
+
+     --reveal (0 → 1) двигает JS на скролле: окно "растёт", постепенно
+     перекрывая размытый фон, пока при --reveal:1 не займёт весь постер. */
+  .poster__sharp {
+    position: absolute;
+    inset: 0;
+    background: var(--photo) var(--photo-pos) / cover no-repeat;
+    filter: saturate(1.35) contrast(1.08);
+    clip-path: inset(
+      calc(8.5% - var(--reveal, 0) * 8.5%)
+      calc(22%  - var(--reveal, 0) * 22%)
+      calc(15.5% - var(--reveal, 0) * 15.5%)
+      calc(45%  - var(--reveal, 0) * 45%)
+    );
+    box-shadow: 0 18px 50px rgba(0,0,0,.55);
+  }
+
+  /* ===== Белая рамка-контур — растёт синхронно с окном, к концу скролла гаснет ===== */
+  .poster__frame {
+    position: absolute;
+    left:   calc(45%  - var(--reveal, 0) * 45%);
+    top:    calc(8.5% - var(--reveal, 0) * 8.5%);
+    width:  calc(33%  + var(--reveal, 0) * 67%);
+    height: calc(76%  + var(--reveal, 0) * 24%);
+    border: 2px solid #f4f2ee;
+    opacity: calc(1 - var(--reveal, 0));
+  }
+
+  /* ===== Типографика =====
+     У каждого текстового блока два слоя opacity, которые перемножаются:
+     - внешний ( .poster__credit / .poster__text ) отвечает за появление при
+       загрузке — управляется классом .is-in, обычный CSS-transition;
+     - внутренний ( *-fade ) отвечает за исчезновение по мере раскрытия фото —
+       управляется --reveal без transition (обновляется на каждом кадре скролла,
+       поэтому не должен "тормозить" за transition, иначе будет отставать от пальца/колеса).
+     Так фото в итоге ничем не перекрыто — работает для любой картинки, не только
+     для той, где слева есть тёмный однотонный участок. */
+  .poster__credit {
+    position: absolute;
+    top: 4.5%;
+    right: 6%;
+    text-align: right;
+    color: #cfccc6;
+    font-size: clamp(9px, 1.5cqw, 13px);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+
+    opacity: 0;
+    transform: translateY(-10px);
+    transition: opacity .7s ease .15s, transform .7s ease .15s;
+  }
+  .is-in .poster__credit { opacity: 1; transform: none; }
+
+  .poster__credit strong {
+    display: block;
+    color: #f4f2ee;
+    font-size: clamp(11px, 2cqw, 16px);
+    letter-spacing: .08em;
+  }
+
+  .poster__text {
+    position: absolute;
+    left: 6%;
+    top: 30%;
+    width: 38%;
+    text-align: right;   /* строки прижаты к «окну», как в оригинале */
+    color: #e8e5df;
+
+    opacity: 0;
+    transform: translateY(16px);
+    transition: opacity .7s ease .3s, transform .7s ease .3s;
+  }
+  .is-in .poster__text { opacity: 1; transform: none; }
+
+  .poster__credit-fade,
+  .poster__text-fade {
+    opacity: max(0, min(1, calc(1 - var(--reveal, 0) * 1.5)));
+    transform: translateY(calc(var(--reveal, 0) * -14px));
+    pointer-events: none;
+  }
+
+  .poster__title {
+    font-family: "Arial Black", "Archivo Black", Impact, sans-serif;
+    font-weight: 900;
+    font-size: clamp(17px, 5.4cqw, 44px);
+    letter-spacing: -0.02em;
+    color: #f4f2ee;
+    white-space: nowrap;
+    margin-bottom: .45em;
+    text-shadow: 0 4px 24px rgba(0,0,0,.5);
+  }
+
+  .poster__desc {
+    font-size: clamp(11px, 2.1cqw, 15px);
+    line-height: 1.55;
+    letter-spacing: .02em;
+  }
+
+  .poster__desc .hl { color: var(--accent); }
+  .poster__desc .hl--italic { color: var(--accent); font-style: italic; }
+
+  /* ===== Зерно (плёночный шум) — лёгкое мерцание для живости кадра ===== */
+  .poster__grain {
+    position: absolute;
+    inset: -20px;
+    pointer-events: none;
+    opacity: .5;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.35'/%3E%3C/svg%3E");
+    animation: grain-shift 1s steps(6) infinite;
+  }
+  @keyframes grain-shift {
+    0%   { transform: translate(0, 0); }
+    20%  { transform: translate(-2%, 2%); }
+    40%  { transform: translate(2%, -1%); }
+    60%  { transform: translate(-1%, -2%); }
+    80%  { transform: translate(1%, 1%); }
+    100% { transform: translate(0, 0); }
+  }
+
+  .hint--bottom { min-height: 30vh; }
+
+  /* ===== Уважаем настройку "меньше анимаций" ===== */
+  @media (prefers-reduced-motion: reduce) {
+    .poster { transition: none; opacity: 1; transform: none; }
+    .poster__credit, .poster__text { transition: none; opacity: 1; transform: none; }
+    .poster__grain { animation: none; }
+    .hint__arrow { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+  <div class="hint">
+    <div>
+      <div class="hint__title">Прокрутите вниз</div>
+      <div>цветное окно постепенно раскроется на весь постер</div>
+      <div class="hint__arrow">↓</div>
+    </div>
+  </div>
+
+  <div class="scene">
+    <figure class="poster" id="poster">
+      <div class="poster__bg"></div>
+      <div class="poster__vignette"></div>
+      <div class="poster__sharp"></div>
+      <div class="poster__frame"></div>
+
+      <div class="poster__credit">
+        <div class="poster__credit-fade">
+          Created By
+          <strong>GFX Tutorials</strong>
+        </div>
+      </div>
+
+      <div class="poster__text">
+        <div class="poster__text-fade">
+          <h1 class="poster__title">LUNA VEXX</h1>
+          <p class="poster__desc">
+            <span class="hl">Luna Vexx</span> is a rising alt-<span class="hl">pop artist</span>
+            blending moody <span class="hl--italic">melodies</span> with
+            ethereal vocals, creating music
+            that feels like a <span class="hl--italic">dream</span> you don't
+            want to wake from.
+          </p>
+        </div>
+      </div>
+
+      <div class="poster__grain"></div>
+    </figure>
+  </div>
+
+  <div class="hint hint--bottom"></div>
+
+<script>
+  (function () {
+    var scene = document.querySelector('.scene');
+    var poster = document.getElementById('poster');
+    var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+
+    var ticking = false;
+    function update() {
+      ticking = false;
+
+      // Постер "приклеен" (position: sticky; top: 8vh) только пока внутри .scene
+      // остаётся место — то есть ровно (высота сцены − высота постера − top).
+      // Раньше прогресс считался от высоты вьюпорта и не совпадал с этой
+      // дистанцией, поэтому постер откреплялся и уезжал вверх раньше,
+      // чем --reveal успевал дойти до 1. Теперь считаем от реальной
+      // дистанции приклеивания, измеренной на каждом кадре.
+      var sceneRect = scene.getBoundingClientRect();
+      var posterHeight = poster.offsetHeight;
+      var topOffsetPx = parseFloat(getComputedStyle(poster).top) || 0;
+      var pinDistance = sceneRect.height - posterHeight - topOffsetPx;
+
+      // раскрываем окно чуть быстрее, чем длится вся дистанция приклеивания —
+      // так постер успевает немного "постоять" уже полностью раскрытым,
+      // прежде чем начнёт уезжать вверх
+      var revealDistance = Math.max(pinDistance * 0.8, 1);
+      var scrolledIntoScene = -sceneRect.top;
+      var progress = pinDistance > 0 ? clamp01(scrolledIntoScene / revealDistance) : 1;
+
+      poster.style.setProperty('--reveal', progress);
+    }
+
+    function onScroll() {
+      if (!ticking) {
+        ticking = true;
+        requestAnimationFrame(update);
+      }
+    }
+
+    if (reduceMotion) {
+      // Без анимации: показываем статичный "тизерный" вид (текст читаем,
+      // окно не раскрыто) вместо того, чтобы сразу домотать эффект до конца —
+      // иначе заголовок/описание оказались бы навсегда невидимы.
+      poster.style.setProperty('--reveal', 0);
+    } else {
+      window.addEventListener('scroll', onScroll, { passive: true });
+      window.addEventListener('resize', onScroll);
+      update();
+    }
+
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          poster.classList.add('is-in');
+          io.disconnect();
+        }
+      });
+    }, { threshold: 0.15 });
+    io.observe(poster);
+  })();
+</script>
+
+</body>
+</html>
